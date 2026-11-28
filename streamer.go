@@ -403,22 +403,26 @@ func (streamer *Streamer) Bind(
 		}()
 	}
 
+	trackIndexMap := map[webrtc.RTPCodecType]int{
+		webrtc.RTPCodecTypeVideo: 0,
+		webrtc.RTPCodecTypeAudio: 1,
+	}
+	trackIndex := trackIndexMap[remoteTrack.Kind()]
+
 	if echoStreamIndex == len(streamer.echoStreams) {
 		return fmt.Errorf("all echo tracks are busy")
 	} else {
 		// fmt.Fprintf(os.Stdout,
 		// 	"streamer.Bind: allocated stream index %d\n", echoStreamIndex)
-		trackIndexMap := map[webrtc.RTPCodecType]int{
-			webrtc.RTPCodecTypeVideo: 0,
-			webrtc.RTPCodecTypeAudio: 1,
-		}
-		trackIndex := trackIndexMap[remoteTrack.Kind()]
 		streamer.echoStreams[echoStreamIndex].remoteTracks[trackIndex].Store(remoteTrack)
 		streamer.echoStreams[echoStreamIndex].remotePeerConnection.Store(remotePeerConnection)
 		if trackIndex == 0 {
 			streamer.echoStreams[echoStreamIndex].lastKeyframeRequest.Store(0)
 		}
 	}
+
+	// this is to not receive own stream as a mirror
+	remotePeerConnection.GetTransceivers()[2*echoStreamIndex+trackIndex].Sender().ReplaceTrack(nil)
 
 	return nil
 }
@@ -443,6 +447,12 @@ func (streamer *Streamer) Unbind(remoteTrack *webrtc.TrackRemote) {
 
 	if echoStreamIndex != len(streamer.echoStreams) {
 		streamer.echoStreams[echoStreamIndex].remoteTracks[trackIndex].CompareAndSwap(remoteTrack, nil)
+
+		remotePeerConnection := streamer.echoStreams[echoStreamIndex].remotePeerConnection.Load()
+		transceiver := remotePeerConnection.GetTransceivers()[2*echoStreamIndex+trackIndex]
+		localTrack := streamer.echoStreams[echoStreamIndex].outboundTracks.localTracks[trackIndex]
+		// restore the stream slot as available for this peer
+		transceiver.Sender().ReplaceTrack(localTrack)
 
 		allClosed := true
 		for trackIndex := range streamer.echoStreams[echoStreamIndex].remoteTracks {
@@ -545,6 +555,14 @@ func (streamer *Streamer) echoRemote(echoStreamIndex int,
 	}
 	trackIndex := trackIndexMap[mediaType]
 
+	payloadTypeMap := map[webrtc.RTPCodecType]uint8{
+		webrtc.RTPCodecTypeVideo: 96,
+		webrtc.RTPCodecTypeAudio: 97,
+	}
+	payloadType := payloadTypeMap[mediaType]
+	connection := streamer.receiveStream.remoteConnections[trackIndex]
+	buffer := make([]byte, 1600) // UDP MTU
+
 	for running.Load() {
 		echoStream := streamer.echoStreams[echoStreamIndex]
 
@@ -587,6 +605,37 @@ func (streamer *Streamer) echoRemote(echoStreamIndex int,
 					mediaType.String(),
 					err)
 			}
+		}
+
+		continue
+		// the unreachable piece below is a copy-paste from
+		// receiveRemote.
+		// maybe will open based on a command line flag?
+		// allows some more flexible configurations
+		if echoStreamIndex != 0 {
+			continue
+		}
+
+		packet.PayloadType = payloadType
+		bytes, err := packet.MarshalTo(buffer)
+		if err != nil {
+			fmt.Fprintf(os.Stderr,
+				"echoRemote %s: rtp packet marshal: %v\n",
+				mediaType.String(),
+				err)
+			continue
+		}
+		_, err = connection.Write(buffer[:bytes])
+		if err != nil {
+			if errors.Is(err, syscall.ECONNREFUSED) {
+				continue
+			}
+
+			fmt.Fprintf(os.Stderr,
+				"echoRemote %s: rtp packet write: %v\n",
+				mediaType.String(),
+				err)
+			continue
 		}
 	}
 }
