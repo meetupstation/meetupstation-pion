@@ -46,10 +46,10 @@ func main() {
 	var roomSignalling SignallingScope
 	var streamer Streamer
 
-	if len(os.Args) != 4 ||
+	if (len(os.Args) != 4 && len(os.Args) != 5) ||
 		(os.Args[1] != "host" && os.Args[1] != "guest") {
 		fmt.Fprintf(os.Stdout,
-			"example usage: ./meetupstation-pion [host,guest] https://meetupstation.com \"secret host room id\"\n")
+			"example usage: ./meetupstation-pion [host,guest] https://meetupstation.com \"secret host room id\" [e2eKey]\n")
 		return
 	}
 
@@ -79,11 +79,17 @@ func main() {
 
 	var err error
 
+	e2eKey := ""
+	if len(os.Args) == 5 {
+		e2eKey = os.Args[4]
+	}
+
 	err = streamer.init(mirrorStreams,
 		4000+portShift,
 		4002+portShift,
 		4004+portShift,
-		4006+portShift)
+		4006+portShift,
+		e2eKey)
 	if err != nil {
 		fmt.Fprintf(os.Stderr,
 			"Error: initialize streamer: %v\n",

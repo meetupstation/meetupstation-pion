@@ -351,6 +351,7 @@ type Streamer struct {
 	echoStreams   []*EchoStream // size: echo streams
 	ownStream     OwnStream
 	receiveStream ReceiveStream
+	e2eKey        string
 	mutex         sync.RWMutex
 }
 
@@ -360,6 +361,7 @@ func (streamer *Streamer) init(
 	listenVideoPort int,
 	remoteAudioPort int,
 	remoteVideoPort int,
+	e2eKey string,
 ) error {
 	err := streamer.ownStream.init("pion-local", listenAudioPort, listenVideoPort)
 	if err != nil {
@@ -379,6 +381,7 @@ func (streamer *Streamer) init(
 		}
 		streamer.echoStreams[echoStreamIndex] = &echoStream
 	}
+	streamer.e2eKey = e2eKey
 	return nil
 }
 
@@ -493,6 +496,15 @@ func (streamer *Streamer) sendLocal(
 	var packet rtp.Packet
 	buffer := make([]byte, 1600) // UDP MTU
 
+	codecMap := map[webrtc.RTPCodecType]Codec{
+		webrtc.RTPCodecTypeVideo: CodecH264,
+		webrtc.RTPCodecTypeAudio: CodecOpus,
+	}
+	codec := codecMap[mediaType]
+
+	var transformer *frameTransformer
+	e2ekey, _ := KeyFromString(streamer.e2eKey)
+
 	for running.Load() {
 
 		streamer.ownStream.listeners[trackIndex].SetReadDeadline(time.Now().Add(time.Second))
@@ -524,19 +536,73 @@ func (streamer *Streamer) sendLocal(
 			time.Sleep(time.Second)
 			continue
 		}
-		rebaser.process(&packet)
+
+		// Initialize the frame transformer using the incoming RTP stream.
+		if transformer == nil {
+			transformer, err = newFrameTransformer(
+				codec,
+				packet.PayloadType,
+				packet.SSRC,
+			)
+			if err != nil {
+				fmt.Fprintf(os.Stderr,
+					"sendLocal %s: transformer initialization: %v\n",
+					mediaType.String(), err)
+				return
+			}
+		}
 
 		localTrack := streamer.ownStream.outboundTracks.localTracks[trackIndex]
 
-		err = localTrack.WriteRTP(&packet)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				// debug and figure what to do
-			} else {
+		if e2ekey == nil {
+			rebaser.process(&packet)
+
+			err = localTrack.WriteRTP(&packet)
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					// debug and figure what to do
+				} else {
+					fmt.Fprintf(os.Stderr,
+						"sendLocal %s: while writing to track: %v\n",
+						mediaType.String(),
+						err)
+				}
+			}
+		} else {
+			if transformer == nil {
+				transformer, err = newFrameTransformer(
+					codec,
+					packet.PayloadType,
+					packet.SSRC,
+				)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"sendLocal %s: transformer initialization: %v\n",
+						mediaType.String(), err)
+					time.Sleep(time.Second)
+					continue
+				}
+			}
+
+			packets, err := transformer.Push(&packet, e2ekey, true)
+			if err != nil {
 				fmt.Fprintf(os.Stderr,
-					"sendLocal %s: while writing to track: %v\n",
+					"sendLocal %s: encryption: %v\n",
 					mediaType.String(),
 					err)
+				time.Sleep(time.Second)
+				continue
+			}
+
+			for _, encryptedPacket := range packets {
+				rebaser.process(encryptedPacket)
+
+				if err := localTrack.WriteRTP(encryptedPacket); err != nil {
+					fmt.Fprintf(os.Stderr,
+						"sendLocal %s: while writing encrypted packet to track: %v\n",
+						mediaType.String(),
+						err)
+				}
 			}
 		}
 	}
@@ -562,6 +628,15 @@ func (streamer *Streamer) echoRemote(echoStreamIndex int,
 	payloadType := payloadTypeMap[mediaType]
 	connection := streamer.receiveStream.remoteConnections[trackIndex]
 	buffer := make([]byte, 1600) // UDP MTU
+
+	codecMap := map[webrtc.RTPCodecType]Codec{
+		webrtc.RTPCodecTypeVideo: CodecH264,
+		webrtc.RTPCodecTypeAudio: CodecOpus,
+	}
+	codec := codecMap[mediaType]
+
+	var transformer *frameTransformer
+	e2ekey, _ := KeyFromString(streamer.e2eKey)
 
 	for running.Load() {
 		echoStream := streamer.echoStreams[echoStreamIndex]
@@ -616,26 +691,77 @@ func (streamer *Streamer) echoRemote(echoStreamIndex int,
 			continue
 		}
 
-		packet.PayloadType = payloadType
-		bytes, err := packet.MarshalTo(buffer)
-		if err != nil {
-			fmt.Fprintf(os.Stderr,
-				"echoRemote %s: rtp packet marshal: %v\n",
-				mediaType.String(),
-				err)
-			continue
-		}
-		_, err = connection.Write(buffer[:bytes])
-		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
+		if e2ekey == nil {
+			packet.PayloadType = payloadType
+			bytes, err := packet.MarshalTo(buffer)
+			if err != nil {
+				fmt.Fprintf(os.Stderr,
+					"echoRemote %s: rtp packet marshal: %v\n",
+					mediaType.String(),
+					err)
+				continue
+			}
+			_, err = connection.Write(buffer[:bytes])
+			if err != nil {
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					continue
+				}
+
+				fmt.Fprintf(os.Stderr,
+					"echoRemote %s: rtp packet write: %v\n",
+					mediaType.String(),
+					err)
+				continue
+			}
+		} else {
+			if transformer == nil {
+				transformer, err = newFrameTransformer(
+					codec,
+					payloadType,
+					packet.SSRC,
+				)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"echoRemote %s: transformer initialization: %v\n",
+						mediaType.String(),
+						err)
+					time.Sleep(time.Second)
+					continue
+				}
+			}
+
+			packets, err := transformer.Push(packet, e2ekey, false)
+			if err != nil {
+				fmt.Fprintf(os.Stderr,
+					"echoRemote %s: decryption: %v\n",
+					mediaType.String(),
+					err)
+				time.Sleep(time.Second)
 				continue
 			}
 
-			fmt.Fprintf(os.Stderr,
-				"echoRemote %s: rtp packet write: %v\n",
-				mediaType.String(),
-				err)
-			continue
+			for _, decryptedPacket := range packets {
+				rebaser.process(decryptedPacket)
+
+				decryptedPacket.PayloadType = payloadType
+
+				bytes, err := decryptedPacket.MarshalTo(buffer)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"echoRemote %s: decrypted packet marshal: %v\n",
+						mediaType.String(),
+						err)
+					continue
+				}
+
+				if _, err := connection.Write(buffer[:bytes]); err != nil {
+					if !errors.Is(err, syscall.ECONNREFUSED) {
+						fmt.Fprintf(os.Stderr,
+							"echoRemote %s: decrypted packet write: %v\n",
+							mediaType.String(), err)
+					}
+				}
+			}
 		}
 	}
 }
@@ -660,6 +786,15 @@ func (streamer *Streamer) receiveRemote(mediaType webrtc.RTPCodecType,
 	payloadType := payloadTypeMap[mediaType]
 
 	connection := streamer.receiveStream.remoteConnections[trackIndex]
+
+	codecMap := map[webrtc.RTPCodecType]Codec{
+		webrtc.RTPCodecTypeVideo: CodecH264,
+		webrtc.RTPCodecTypeAudio: CodecOpus,
+	}
+	codec := codecMap[mediaType]
+
+	var transformer *frameTransformer
+	e2ekey, _ := KeyFromString(streamer.e2eKey)
 
 	for running.Load() {
 
@@ -686,30 +821,77 @@ func (streamer *Streamer) receiveRemote(mediaType webrtc.RTPCodecType,
 			continue
 		}
 
-		rebaser.process(packet)
+		if e2ekey == nil {
+			packet.PayloadType = payloadType
+			bytes, err := packet.MarshalTo(buffer)
+			if err != nil {
+				fmt.Fprintf(os.Stderr,
+					"receiveRemote %s: rtp packet marshal: %v\n",
+					mediaType.String(),
+					err)
+				continue
+			}
+			_, err = connection.Write(buffer[:bytes])
+			if err != nil {
+				if errors.Is(err, syscall.ECONNREFUSED) {
+					continue
+				}
 
-		packet.PayloadType = payloadType
+				fmt.Fprintf(os.Stderr,
+					"receiveRemote %s: rtp packet write: %v\n",
+					mediaType.String(),
+					err)
+				continue
+			}
+		} else {
+			if transformer == nil {
+				transformer, err = newFrameTransformer(
+					codec,
+					payloadType,
+					packet.SSRC,
+				)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"receiveRemote %s: transformer initialization: %v\n",
+						mediaType.String(),
+						err)
+					time.Sleep(time.Second)
+					continue
+				}
+			}
 
-		bytes, err := packet.MarshalTo(buffer)
-		if err != nil {
-			fmt.Fprintf(os.Stderr,
-				"receiveRemote %s: rtp packet marshal: %v\n",
-				mediaType.String(),
-				err)
-			continue
-		}
-
-		_, err = connection.Write(buffer[:bytes])
-		if err != nil {
-			if errors.Is(err, syscall.ECONNREFUSED) {
+			packets, err := transformer.Push(packet, e2ekey, false)
+			if err != nil {
+				fmt.Fprintf(os.Stderr,
+					"receiveRemote %s: decryption: %v\n",
+					mediaType.String(),
+					err)
+				time.Sleep(time.Second)
 				continue
 			}
 
-			fmt.Fprintf(os.Stderr,
-				"receiveRemote %s: rtp packet write: %v\n",
-				mediaType.String(),
-				err)
-			continue
+			for _, decryptedPacket := range packets {
+				rebaser.process(decryptedPacket)
+
+				decryptedPacket.PayloadType = payloadType
+
+				bytes, err := decryptedPacket.MarshalTo(buffer)
+				if err != nil {
+					fmt.Fprintf(os.Stderr,
+						"receiveRemote %s: decrypted packet marshal: %v\n",
+						mediaType.String(),
+						err)
+					continue
+				}
+
+				if _, err := connection.Write(buffer[:bytes]); err != nil {
+					if !errors.Is(err, syscall.ECONNREFUSED) {
+						fmt.Fprintf(os.Stderr,
+							"receiveRemote %s: decrypted packet write: %v\n",
+							mediaType.String(), err)
+					}
+				}
+			}
 		}
 	}
 
