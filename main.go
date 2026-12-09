@@ -39,8 +39,8 @@ func closeAllPeers(room *Room) {
 
 func main() {
 
-	const mirrorStreams = 1
-	const portShift = 100
+	const mirrorStreams = 0
+	const portShift = 0
 
 	var room Room
 	var roomSignalling SignallingScope
@@ -49,7 +49,7 @@ func main() {
 	if (len(os.Args) != 4 && len(os.Args) != 5) ||
 		(os.Args[1] != "host" && os.Args[1] != "guest") {
 		fmt.Fprintf(os.Stdout,
-			"example usage: ./meetupstation-pion [host,guest] https://meetupstation.com \"secret host room id\" [e2eKey]\n")
+			"example usage: ./meetupstation-pion [host,guest] https://meetupstation.com \"room-id-123\" [\"end to end encryption key\"]\n")
 		return
 	}
 
