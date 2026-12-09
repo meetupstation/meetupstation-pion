@@ -59,4 +59,4 @@ The constant `const mirrorStreams = 0` controls the SFU behavior. If it is 0, gu
 
 ## End-to-end encryption
 
-By default it is off. A key can be obtained by visiting https://meetupstation.com and looking up in the settings.  
+It is off by default. A key can be obtained by visiting https://meetupstation.com and looking in the settings.
