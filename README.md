@@ -55,7 +55,7 @@ Similar to `meetupstation-web` the pion implementation also supports relaying tr
 The available configurations are so much flexible. I do not aim to prepare single packaging for this application.  
 Overall, the code is simple. It is easy to discuss "with" Claude, and modify.  
 
-The constant in the `const mirrorStreams = 0` controls the SFU behavior. If left 0, no guest peers can see each others. Otherwise, the first `mirrorStreams` count of tracks of guests are relayed to all participants, except to owner peer.  
+The constant `const mirrorStreams = 0` controls the SFU behavior. If it is 0, guest peers cannot see each other. Otherwise, the first `mirrorStreams` tracks of all guests combined are relayed to all participants except the owner peer.  
 
 ## End-to-end encryption
 
