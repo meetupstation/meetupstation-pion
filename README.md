@@ -53,7 +53,7 @@ Two `meetupstation-pion` peers allow simultaneous streams in both directions. ff
 Similar to `meetupstation-web` the pion implementation also supports relaying traffic between guest peers from a single host.  
 
 The available configurations are so much flexible. I do not aim to prepare single packaging for this application.  
-Overall, the code is simple. It is easy to discuss "with" Claude, and modify.  
+Overall, the code is simple. It is easy to consult "with" Claude, and modify.  
 
 The constant `const mirrorStreams = 0` controls the SFU behavior. If it is 0, guest peers cannot see each other. Otherwise, the first `mirrorStreams` tracks of all guests combined are relayed to all participants except the owner peer.  
 
