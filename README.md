@@ -11,6 +11,10 @@ go build
 ./meetupstation-pion guest https://meetupstation.com "room-id-123" "e2ee-key"
 ```
 
+## Headless
+
+`meetupstation-pion` does not depend on any desktop environment.
+
 ## Basic video/audio stream piping
 
 ### Capture the screen
@@ -60,3 +64,9 @@ The constant `const mirrorStreams = 0` controls the SFU behavior. If it is 0, gu
 ## End-to-end encryption
 
 It is off by default. A key can be obtained by visiting https://meetupstation.com and looking in the settings.
+
+## A quirk
+
+When the host creates a room, it receives an ephemeral key from the signaling server, becoming the owner of the room. This prevents guests from accidentally acting as host.  
+The ephemeral key is kept in RAM only, so after termination, `meetupstation-pion` will lose it, and the host will lose control of the room.  
+The signaling server has a 2-minute timeout before it removes the room from memory, making the room once again available for negotiation.  
